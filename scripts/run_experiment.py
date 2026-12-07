@@ -28,6 +28,7 @@ def main():
     ap.add_argument("--models", nargs="*")
     ap.add_argument("--years", nargs="*", type=int)
     ap.add_argument("--out", default="results/predictions")
+    ap.add_argument("--fresh", action="store_true", help="ignore folds cached by an earlier run")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(open(args.config))
@@ -48,33 +49,53 @@ def main():
             params = {**params, "seeds": tuple(params["seeds"])}
         rows, extra, log = [], [], []
         t0 = time.time()
+        cache = out / "folds" / name
+        cache.mkdir(parents=True, exist_ok=True)
         for fold in folds:
+            done = cache / f"{fold.year}.pkl"
+            if done.exists() and not args.fresh:
+                # finished in an earlier run, e.g. before a crash
+                part = pd.read_pickle(done)
+                rows.append(part["pred"])
+                if part["extra"] is not None:
+                    extra.append(part["extra"])
+                log.append(part["log"])
+                print(f"  {name:12s} {fold.year}  cached")
+                continue
+
             tf = time.time()
             model = make_model(name, params).fit(panel, fold, features)
             test = panel.loc[fold.test_idx]
             pred_z = model.predict(panel, fold.test_idx)
-            rows.append(pd.DataFrame({
+            pred_df = pd.DataFrame({
                 "y": test["target"].to_numpy(),
                 "pred": pred_z * test["scale"].to_numpy(),
                 "pred_z": pred_z,
                 "year": fold.year,
-            }, index=fold.test_idx))
+            }, index=fold.test_idx)
 
             entry = {"year": fold.year, "n_fit": len(fold.fit_idx), "n_test": len(fold.test_idx),
                      "seconds": round(time.time() - tf, 1)}
+            fold_extra = None
             if hasattr(model, "alpha_"):
                 entry["alpha"] = model.alpha_
             if hasattr(model, "best_iter_"):
                 entry["rounds"] = model.best_iter_
-                extra.append(pd.Series(model.importance(), name=fold.year))
+                fold_extra = pd.Series(model.importance(), name=fold.year)
             if isinstance(model, SequenceModel):
                 entry["epochs"] = [len(h) for h in model.history_]
                 per_seed = model.predict_per_seed(panel, fold.test_idx) * test["scale"].to_numpy()
-                extra.append(pd.DataFrame(per_seed.T, index=fold.test_idx,
-                                          columns=[f"seed{s}" for s in model.seeds]))
+                fold_extra = pd.DataFrame(per_seed.T, index=fold.test_idx,
+                                          columns=[f"seed{s}" for s in model.seeds])
+            pd.to_pickle({"pred": pred_df, "extra": fold_extra, "log": entry}, done)
+            rows.append(pred_df)
+            if fold_extra is not None:
+                extra.append(fold_extra)
             log.append(entry)
-            print(f"  {name:12s} {fold.year}  {entry}")
+            print(f"  {name:12s} {fold.year}  {entry}", flush=True)
 
+        if args.years:
+            continue  # partial run, only the per-fold cache is written
         preds = pd.concat(rows)
         preds.to_csv(out / f"{name}.csv.gz", float_format="%.6g")
         if extra and isinstance(extra[0], pd.Series):
