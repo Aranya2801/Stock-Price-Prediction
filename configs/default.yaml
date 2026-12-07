@@ -1,0 +1,24 @@
+# 18 large-cap tech and tech-adjacent stocks. Chosen because they all have a
+# long, clean daily history, not because of any property of the returns. This
+# is also exactly the survivorship-biased list you get by picking today's big
+# names, which is why the backtest is long-short (see README).
+tickers: [AAPL, MSFT, NVDA, GOOG, META, TSLA, NFLX, ADBE, CRM, INTU,
+          ACN, QCOM, LRCX, TSM, SAP, RMD, DELL, UBER]
+
+data_dir: data/raw
+start: "2005-01-01"
+end: null
+
+# walk-forward: train on everything before a year, test on that year
+first_test_year: 2014
+last_test_year: 2026
+val_days: 252
+
+models: [zero, hist_mean, ar5, ridge, lgbm, lstm, transformer]
+
+model_params:
+  lgbm: {}
+  lstm: {seq_len: 32, epochs: 15, patience: 3, seeds: [0, 1, 2]}
+  transformer: {seq_len: 32, epochs: 15, patience: 3, seeds: [0, 1, 2]}
+
+costs_bp: [0, 5, 10]
