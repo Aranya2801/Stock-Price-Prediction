@@ -35,7 +35,7 @@ plt.rcParams.update({
     "axes.edgecolor": "#999999", "axes.labelcolor": "#333333",
     "xtick.color": "#555555", "ytick.color": "#555555",
     "axes.grid": True, "grid.color": "#e6e6e6", "grid.linewidth": 0.6,
-    "legend.frameon": False, "lines.linewidth": 1.6,
+    "legend.frameon": False, "lines.linewidth": 1.6, "axes.axisbelow": True,
 })
 
 
@@ -227,7 +227,9 @@ def fig_price_trap(cfg, path, ticker="AAPL", start="2024-06-01", end="2024-09-30
 def fig_seed_spread(seed_ic, path):
     fig, ax = plt.subplots(figsize=(4.8, 2.6))
     for i, (name, vals) in enumerate(seed_ic.items()):
-        ax.scatter(vals * 100, [i] * len(vals), color=COLORS[name], s=40, zorder=3,
+        # small vertical offsets so seeds with nearly equal IC don't hide each other
+        offsets = np.linspace(-0.12, 0.12, len(vals))
+        ax.scatter(vals * 100, i + offsets, color=COLORS[name], s=40, zorder=3,
                    edgecolor="white", linewidth=1.5)
     ax.set_yticks(range(len(seed_ic)))
     ax.set_yticklabels(list(seed_ic))
