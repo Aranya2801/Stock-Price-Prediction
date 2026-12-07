@@ -1,97 +1,24 @@
-# Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
 .venv/
 venv/
-env/
-ENV/
 build/
 dist/
 *.egg-info/
-.eggs/
-*.egg
-pip-wheel-metadata/
-
-# Jupyter
 .ipynb_checkpoints/
-*.ipynb_checkpoints
-
-# Data files (large)
-data/raw/*.csv
-data/raw/*.parquet
-data/processed/*.csv
-data/processed/*.parquet
-data/features/*.parquet
-data/cache/
-*.h5
-*.hdf5
-
-# Model weights (large)
-ml_models/weights/*.pt
-ml_models/weights/*.pth
-ml_models/weights/*.pkl
-ml_models/weights/*.joblib
-rl_agents/weights/
-*.onnx
-
-# Environment & Secrets
-.env
-configs/.env
-configs/secrets/
-*.key
-*.pem
-*.cert
-secrets.yaml
-
-# MLflow
-mlruns/
-mlartifacts/
-
-# DVC
-.dvc/cache/
-.dvc/tmp/
-
-# Testing
 .pytest_cache/
-htmlcov/
 .coverage
-coverage.xml
-*.cover
+htmlcov/
 
-# IDEs
+# market data is downloaded, not committed
+data/
+
+# per-model forecasts are large and can be regenerated
+results/predictions/
+results/logs/
+
+*.pt
+.env
+.DS_Store
 .vscode/
 .idea/
-*.swp
-*.swo
-.DS_Store
-Thumbs.db
-
-# Logs
-logs/
-*.log
-airflow/logs/
-
-# Docker
-.docker/
-
-# Terraform
-deployment/terraform/.terraform/
-deployment/terraform/*.tfstate
-deployment/terraform/*.tfstate.backup
-deployment/terraform/.terraform.lock.hcl
-
-# Monitoring
-monitoring/grafana/data/
-monitoring/prometheus/data/
-
-# Temporary
-tmp/
-temp/
-*.tmp
-.cache/
-
-# Node (for any JS tooling)
-node_modules/
