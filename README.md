@@ -1,501 +1,300 @@
-<div align="center">
+# Stock price prediction: how much of tomorrow's return can a model forecast?
 
-# 🧠 QuantAI Platform
-### *Institutional-Grade Quantitative Trading Intelligence System*
+Most stock prediction projects train an LSTM on closing prices, plot the forecast
+on top of the real price, and report an R² of 0.99. I wanted to know what is left
+once the evaluation is done properly: predict returns instead of prices, train only
+on the past, compare against a forecast of zero, and pay trading costs.
 
-[![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.3+-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.111+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docker.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
-[![CI/CD](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-2088FF?style=for-the-badge&logo=github-actions&logoColor=white)](https://github.com/features/actions)
-[![Code Style](https://img.shields.io/badge/Code_Style-Black-000000?style=for-the-badge)](https://github.com/psf/black)
-[![Coverage](https://img.shields.io/badge/Coverage-85%25+-brightgreen?style=for-the-badge)](https://pytest.org)
+This repo runs seven models (from "always predict zero" up to an LSTM and a
+Transformer) through the same walk-forward test on 18 large US tech stocks from
+2014 to 2026, about 56,000 stock-days that no model saw during training.
 
-```
-╔═══════════════════════════════════════════════════════════════════════╗
-║                                                                       ║
-║     ██████╗ ██╗   ██╗ █████╗ ███╗   ██╗████████╗ █████╗ ██╗         ║
-║    ██╔═══██╗██║   ██║██╔══██╗████╗  ██║╚══██╔══╝██╔══██╗██║         ║
-║    ██║   ██║██║   ██║███████║██╔██╗ ██║   ██║   ███████║██║         ║
-║    ██║▄▄ ██║██║   ██║██╔══██║██║╚██╗██║   ██║   ██╔══██║██║         ║
-║    ╚██████╔╝╚██████╔╝██║  ██║██║ ╚████║   ██║   ██║  ██║██║         ║
-║     ╚══▀▀═╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝╚═╝         ║
-║                                                                       ║
-║          AI-Powered Stock Prediction & Quant Intelligence             ║
-║                                                                       ║
-╚═══════════════════════════════════════════════════════════════════════╝
-```
+Short version of what I found:
 
-**An MIT-grade quantitative research platform combining cutting-edge Deep Learning, Reinforcement Learning, and Financial Engineering for institutional-level trading intelligence.**
+- No model forecasts the size of tomorrow's return better than zero in a
+  statistically meaningful way. The best out-of-sample R² is +0.25% (an average
+  of four models) and a Diebold-Mariano test can't separate it from zero
+  (p = 0.15).
+- Ranking stocks against each other works a little. The ensemble's daily rank
+  correlation with realised returns is 2.9% (Newey-West t = 5.8), and its top
+  quintile beats its bottom quintile by about 12.6 bp a day.
+- That edge is smaller than trading costs. A daily long-short portfolio has a
+  Sharpe ratio of 1.25 before costs and 0.26 at 5 bp per trade, with a 95%
+  interval that includes zero.
+- Deep models did not beat ridge regression by a margin that matters, and their
+  results move a lot with the random seed.
 
-[🚀 Quick Start](#-quick-start) • [📊 Features](#-features) • [🏗️ Architecture](#-architecture) • [📖 Docs](docs/) • [🎯 Demo](#-demo)
+![Long-short performance](results/figures/cumulative_pnl.png)
 
-</div>
+## Why returns and not prices
 
----
+![Price-level trap](results/figures/price_level_trap.png)
 
-## 📌 Overview
+Forecasting tomorrow's close as today's close gets an R² of 0.998 on the price
+level for these stocks, averaged over the test years
+([table](results/tables/price_level_trap.csv)). That forecast knows nothing. A
+neural network trained on min-max scaled prices learns roughly the same thing,
+which is why its plot looks perfect and why the high R² means very little. The
+question worth asking is whether a model can say anything about the change, so
+every model here predicts the next-day log return and is scored against a
+forecast of zero.
 
-QuantAI Platform is a **production-grade**, **research-driven** quantitative trading intelligence system built to the standards of top-tier hedge funds. It combines:
+## Setup
 
-- **10+ AI/ML Models** (LSTM, GRU, Transformer, TFT, XGBoost, LightGBM, CatBoost, RL Agents)
-- **Real-Time Data Pipelines** (Kafka, WebSockets, Airflow)
-- **Institutional Risk Management** (VaR, CVaR, Kelly Criterion, Maximum Drawdown)
-- **Explainable AI** (SHAP, Feature Importance, Decision Trees)
-- **Market Regime Detection** (HMM, Clustering, Bayesian Methods)
-- **Portfolio Optimization** (Markowitz MPT, Black-Litterman, Risk Parity)
-- **Professional Dashboard** (Streamlit + Plotly, 10 pages)
-- **FastAPI Backend** with JWT auth, rate limiting, WebSocket support
-- **Full MLOps** (MLflow, DVC, automated retraining)
-- **Docker + Kubernetes** deployment ready
+### Data
 
-> 🎯 **Target Audience**: Quant researchers, ML engineers, FinTech developers, hedge fund analysts, and graduate students in quantitative finance.
+Daily OHLCV for AAPL, MSFT, NVDA, GOOG, META, TSLA, NFLX, ADBE, CRM,
+INTU, ACN, QCOM, LRCX, TSM, SAP, RMD, DELL and UBER, from 2005 (or listing) to
+December 2026. Prices come from the [Pubmarks datasets](https://github.com/Pubmarks/datasets)
+repo, with yfinance as an alternative source. They are split-adjusted, not
+dividend-adjusted.
 
----
+### Target
 
-## 🌟 Features
+Log return from the close of day t to the close of day t+1. Models
+are trained on this return divided by the stock's trailing 63-day volatility, so
+that NFLX earnings days and March 2020 don't dominate the loss. Forecasts are
+scaled back before scoring.
 
-### 🤖 AI/ML Engine
-| Module | Technology | Status |
-|--------|-----------|--------|
-| LSTM Price Forecasting | PyTorch | ✅ |
-| GRU Sequence Model | PyTorch | ✅ |
-| Temporal Fusion Transformer | PyTorch + pytorch-forecasting | ✅ |
-| Vanilla Transformer | PyTorch | ✅ |
-| XGBoost Ensemble | XGBoost | ✅ |
-| LightGBM Gradient Boost | LightGBM | ✅ |
-| CatBoost | CatBoost | ✅ |
-| PPO/DQN/A2C RL Agent | Stable-Baselines3 | ✅ |
-| FinBERT Sentiment | HuggingFace | ✅ |
-| Market Regime HMM | hmmlearn | ✅ |
+### Features
 
-### 📊 Quantitative Research
-- **150+ Technical Indicators** via TA-Lib & custom implementations
-- **Factor Investing** (Value, Momentum, Quality, Low-Vol, Size)
-- **Alpha Signal Generation** (cross-sectional & time-series)
-- **Walk-Forward Optimization** with purged K-fold cross-validation
-- **Monte Carlo Simulation** (10,000+ paths)
-- **Fractal Market Hypothesis** analysis
+33 features, all known at the close of day t (`src/stockpred/features.py`):
+the last five daily returns; momentum over 5, 21, 63 and 252 days and 12-1
+momentum; close-to-close and Parkinson volatility; overnight gap, intraday
+return and where the close sits in the day's range; RSI, MACD, distance from the
+50/200-day averages and the 52-week high; volume z-score and dollar volume;
+equal-weight market return, momentum and volatility; and cross-sectional ranks
+of a few of these.
 
-### 🛡️ Risk Management
-- **Value-at-Risk** (Historical, Parametric, Monte Carlo)
-- **Expected Shortfall / CVaR**
-- **Greeks** (Delta, Gamma, Vega, Theta, Rho)
-- **Stress Testing** (2008 Crisis, COVID-19, Flash Crash)
-- **Correlation Breakdown Detection**
-- **Tail Risk Analytics**
+### Models
 
-### 🏗️ Infrastructure
-- **FastAPI** REST + WebSocket server
-- **Redis** caching layer
-- **PostgreSQL + TimescaleDB** time-series storage
-- **Apache Kafka** real-time streaming
-- **Apache Airflow** workflow orchestration
-- **MLflow** experiment tracking
-- **DVC** data versioning
-- **Prometheus + Grafana** monitoring
+| name | what it is |
+|---|---|
+| `zero` | forecast is 0 every day (random walk) |
+| `hist_mean` | each stock's average past return |
+| `ar5` | ridge regression on the last 5 returns |
+| `ridge` | ridge regression on all features |
+| `lgbm` | LightGBM, shallow trees, heavy regularisation |
+| `lstm` | 1-layer LSTM (32 units) over the last 32 days of features, 3 seeds averaged |
+| `transformer` | 2-layer Transformer encoder (d=32, 4 heads) over the same windows, 3 seeds averaged |
+| `ensemble` | mean of the ridge, LightGBM, LSTM and Transformer forecasts |
 
----
+All models are pooled across stocks (one set of weights for all 18).
 
-## 🏗️ Architecture
+### Walk-forward protocol
 
-```mermaid
-graph TB
-    subgraph "Data Layer"
-        YF[Yahoo Finance API]
-        AV[Alpha Vantage]
-        FRED[FRED Macro Data]
-        NEWS[Financial News]
-        REDDIT[Reddit Sentiment]
-        BINANCE[Binance Crypto]
-    end
+For each test year from 2014 to 2026, train on every
+earlier year and test on that year. The last 252 trading days of the training
+window are held out to pick ridge's alpha, LightGBM's number of trees and the
+neural nets' stopping epoch. Rows whose target falls inside the next period are
+purged at every boundary. Hyperparameters were set once and never changed after
+looking at test results. More detail in [docs/notes.md](docs/notes.md).
 
-    subgraph "Ingestion Pipeline"
-        KAFKA[Apache Kafka]
-        AIRFLOW[Apache Airflow]
-        WEBSOCKET[WebSocket Server]
-    end
+### Metrics
 
-    subgraph "Storage Layer"
-        TSDB[(TimescaleDB)]
-        REDIS[(Redis Cache)]
-        S3[Object Storage]
-    end
+- RMSE and MAE in basis points
+- out-of-sample R² against a zero forecast (Gu, Kelly and Xiu 2020)
+- hit rate (share of days where the sign is right)
+- daily cross-sectional Spearman rank IC, with a Newey-West t-stat
+- Diebold-Mariano test against zero, run on the daily average of squared-error
+  differences, since errors on the same day are correlated across stocks
+- a long-short backtest: each day buy the top third of stocks by forecast and
+  short the bottom third, equal weights, dollar neutral. Costs of 0, 5 and 10 bp
+  are charged on one-way turnover. Sharpe ratios come with 95% moving-block
+  bootstrap intervals.
 
-    subgraph "Feature Engineering"
-        FE[Feature Engine]
-        TA[Technical Analysis]
-        MACRO[Macro Features]
-        SENT[Sentiment Features]
-    end
+## Results
 
-    subgraph "AI/ML Engine"
-        LSTM[LSTM/GRU]
-        TFT[Temporal Fusion Transformer]
-        XGBOOST[XGBoost/LightGBM]
-        RL[RL Trading Agent]
-        HMM[Market Regime HMM]
-        FINBERT[FinBERT NLP]
-        ENSEMBLE[Model Ensemble]
-    end
+### Forecast accuracy
 
-    subgraph "Quant Engine"
-        RISK[Risk Engine]
-        PORT[Portfolio Optimizer]
-        SIGNALS[Signal Generator]
-        BACKTEST[Backtester]
-    end
+Test period 2014-01-02 to 2026-12-03, 55,988 stock-days
+([full table](results/tables/forecast_metrics.csv)).
 
-    subgraph "API Layer"
-        FASTAPI[FastAPI Server]
-        AUTH[JWT Auth]
-        RATELIMIT[Rate Limiter]
-    end
+| model | RMSE (bp) | R² vs zero | hit rate | rank IC | IC t-stat | DM p-value |
+|---|---|---|---|---|---|---|
+| zero | 236.33 | 0 | - | - | - | - |
+| hist_mean | 236.25 | 0.07% | 52.7% | 0.4% | 0.9 | 0.23 |
+| ar5 | 236.24 | 0.08% | 52.5% | 1.7% | 3.5 | 0.29 |
+| ridge | 236.37 | -0.03% | 52.1% | 2.4% | 4.9 | 0.55 |
+| lgbm | 236.20 | 0.12% | 51.8% | 1.8% | 3.6 | 0.33 |
+| lstm | 236.33 | 0.00% | 51.2% | 2.6% | 5.4 | 0.50 |
+| transformer | 236.27 | 0.05% | 51.8% | 2.1% | 4.1 | 0.42 |
+| ensemble | 236.04 | 0.25% | 51.9% | 2.9% | 5.8 | 0.15 |
 
-    subgraph "Dashboard"
-        STREAMLIT[Streamlit App]
-        PLOTLY[Plotly Charts]
-    end
+Some things to notice:
 
-    subgraph "MLOps"
-        MLFLOW[MLflow]
-        DVC[DVC]
-        PROMETHEUS[Prometheus]
-        GRAFANA[Grafana]
-    end
+1. RMSE barely moves. The best model improves on "predict zero" by 0.3 bp out
+   of 236. Daily returns are mostly noise and the R² numbers say the same thing.
+2. Every hit rate is at or below 52.7%, which is what you get by predicting "up"
+   every day on this sample. A 52% directional accuracy, which plenty of papers
+   and repos report as a success, is below the base rate here.
+3. 2022 is the worst year for every model (R² between -0.7% and -1.7%,
+   [by year](results/tables/r2_oos_pct_by_year.csv)). The models learned from a
+   decade in which these stocks mostly went up, then an equal-weight basket of
+   them fell about 40%.
+4. Rank IC is where the models do show something. They can't say how much a
+   stock will move, but they are slightly better than chance at saying which
+   stocks will do better than the others tomorrow.
 
-    YF --> KAFKA
-    AV --> KAFKA
-    FRED --> AIRFLOW
-    NEWS --> KAFKA
-    REDDIT --> KAFKA
-    BINANCE --> WEBSOCKET
+![IC by year](results/figures/ic_by_year.png)
 
-    KAFKA --> TSDB
-    AIRFLOW --> TSDB
-    WEBSOCKET --> REDIS
+The IC is positive in most years for most models, though it is small and
+uneven, and no single model is best every year. The ensemble has the highest IC
+over the full period.
 
-    TSDB --> FE
-    REDIS --> FE
-    FE --> TA
-    FE --> MACRO
-    FE --> SENT
+![Calibration](results/figures/calibration.png)
 
-    TA --> LSTM
-    MACRO --> TFT
-    SENT --> XGBOOST
-    TA --> RL
+Within each day, the stocks the ensemble likes most go on to earn more than
+the ones it likes least, in order across all five quintiles. All quintiles are
+positive because these stocks went up a lot over the period.
 
-    LSTM --> ENSEMBLE
-    TFT --> ENSEMBLE
-    XGBOOST --> ENSEMBLE
+### Trading on it
 
-    ENSEMBLE --> RISK
-    HMM --> RISK
-    FINBERT --> SIGNALS
-    RISK --> PORT
-    PORT --> SIGNALS
-    SIGNALS --> BACKTEST
+Annualised, daily rebalanced, 50% long and 50% short ([full table](results/tables/backtest.csv)):
 
-    BACKTEST --> FASTAPI
-    ENSEMBLE --> FASTAPI
-    RISK --> FASTAPI
+| model | Sharpe, no costs | Sharpe, 5 bp | 95% CI at 5 bp | Sharpe, 10 bp | daily turnover |
+|---|---|---|---|---|---|
+| hist_mean | 0.73 | 0.69 | [0.16, 1.16] | 0.64 | 0.04 |
+| ar5 | 0.86 | -0.03 | [-0.57, 0.40] | -0.92 | 0.80 |
+| ridge | 0.71 | -0.30 | [-0.81, 0.18] | -1.30 | 0.86 |
+| lgbm | 1.04 | -0.05 | [-0.55, 0.43] | -1.14 | 0.90 |
+| lstm | 1.20 | 0.31 | [-0.29, 0.83] | -0.58 | 0.71 |
+| transformer | 1.19 | 0.19 | [-0.42, 0.69] | -0.80 | 0.82 |
+| ensemble | 1.25 | 0.26 | [-0.34, 0.77] | -0.73 | 0.81 |
 
-    FASTAPI --> STREAMLIT
-    STREAMLIT --> PLOTLY
+The models rebalance about 80% of the book every day. At 5 bp a side that costs
+roughly 10% a year, which is about as much as the gross return. Large-cap US
+stocks really do trade at a few basis points, so 5 bp is not a harsh
+assumption, and none of the net Sharpe ratios for the daily models are
+distinguishable from zero.
 
-    ENSEMBLE --> MLFLOW
-    BACKTEST --> MLFLOW
-    PROMETHEUS --> GRAFANA
-```
+The chart at the top is also worth a second look. After costs, the LSTM,
+Transformer and ensemble were roughly flat from 2014 to early 2024, and most of
+their net gain came in the last two and a half years. A decade of nothing
+followed by a good stretch is not what a reliable signal looks like.
 
----
+`hist_mean` looks like the winner after costs. It isn't a forecasting model in
+any real sense: it goes long the stocks with the best past risk-adjusted
+return and almost never trades. In most years that means long META and AAPL and
+short QCOM, SAP and LRCX, and it works because the universe is made of stocks
+that are large today. It is here as a warning about survivorship bias, not as a strategy.
 
-## 📁 Repository Structure
+### Making the signal cheaper to trade
 
-```
-quant-ai-platform/
-│
-├── 📊 data/                          # Data layer
-│   ├── raw/                          # Raw market data
-│   ├── processed/                    # Cleaned & normalized data
-│   ├── features/                     # Engineered features
-│   └── cache/                        # API response cache
-│
-├── 📓 notebooks/                     # Research notebooks
-│   ├── 01_eda_market_data.ipynb
-│   ├── 02_feature_engineering.ipynb
-│   ├── 03_lstm_research.ipynb
-│   ├── 04_transformer_research.ipynb
-│   ├── 05_rl_agent_research.ipynb
-│   ├── 06_regime_detection.ipynb
-│   ├── 07_portfolio_optimization.ipynb
-│   └── 08_backtesting_analysis.ipynb
-│
-├── 🎛️ dashboards/                    # Streamlit dashboard
-│   ├── app.py                        # Main app entry
-│   ├── pages/                        # 10 dashboard pages
-│   └── components/                   # Reusable components
-│
-├── 🌐 api/                           # FastAPI backend
-│   ├── main.py                       # App entry point
-│   ├── routes/                       # API routes
-│   ├── middleware/                   # Auth, rate limiting
-│   └── schemas/                      # Pydantic models
-│
-├── 🧠 ml_models/                     # All ML/DL models
-│   ├── forecasting/                  # LSTM, GRU, TFT, Transformer
-│   ├── regime_detection/             # HMM, clustering
-│   └── ensemble/                     # Model ensemble
-│
-├── 🤖 rl_agents/                     # Reinforcement learning
-│   ├── environments/                 # Custom Gym environments
-│   ├── agents/                       # PPO, DQN, A2C agents
-│   └── callbacks/                    # Training callbacks
-│
-├── ⚠️ risk_engine/                   # Risk management
-│   ├── var_calculator.py
-│   ├── portfolio_risk.py
-│   └── stress_testing.py
-│
-├── 📡 quant_signals/                 # Signal generation
-│   ├── technical_signals.py
-│   ├── factor_signals.py
-│   └── alternative_signals.py
-│
-├── 📰 news_intelligence/             # NLP & sentiment
-│   ├── finbert_analyzer.py
-│   ├── news_scraper.py
-│   └── event_detection.py
-│
-├── 📈 backtesting/                   # Backtesting engine
-│   ├── engine.py
-│   ├── performance.py
-│   └── walk_forward.py
-│
-├── ⚙️ pipelines/                     # Data pipelines
-│   ├── airflow/dags/                 # Airflow DAGs
-│   └── kafka/                        # Kafka producers/consumers
-│
-├── 🧪 tests/                         # Test suite (85%+ coverage)
-│   ├── unit/
-│   ├── integration/
-│   └── api/
-│
-├── 📖 docs/                          # Documentation
-│   ├── architecture.md
-│   ├── api_reference.md
-│   ├── deployment.md
-│   └── resources.md
-│
-├── 🚀 deployment/                    # Infrastructure
-│   ├── docker/
-│   ├── kubernetes/
-│   └── terraform/
-│
-├── 📊 monitoring/                    # Observability
-│   ├── prometheus/
-│   └── grafana/
-│
-├── 🔧 configs/                       # Configuration files
-├── 📜 scripts/                       # Utility scripts
-└── 🏭 mlops/                         # MLflow, DVC config
-```
+![Turnover sensitivity](results/figures/turnover_sensitivity.png)
 
----
+The daily forecasts jump around a lot, so I tried averaging each stock's
+forecast over the previous few days (an exponential moving average with
+half-lives of 2 to 20 days) before ranking
+([table](results/tables/turnover_sensitivity_5bp.csv)). This cuts turnover from
+about 0.8 to 0.2 at a half-life of 5 days, and at 5 bp the ensemble's Sharpe goes
+from 0.26 to 0.53 (CI 0.04 to 1.04). The LSTM at a half-life of 2 reaches 0.74.
 
-## 🚀 Quick Start
+I wouldn't read too much into this. The IC falls as the smoothing increases, so
+the net gain comes from trading less and not from a better forecast. Heavily
+smoothed forecasts also start to behave like `hist_mean`, a slow bet on the
+stocks that have done well, which gets 0.69 in this universe for the reasons
+above. Five half-lives were tested and the best one is a selected number, so
+it should not be quoted on its own.
 
-### Prerequisites
+### Other things that came out of this
+
+![Seed spread](results/figures/neural_seed_spread.png)
+
+#### Random seeds matter as much as architecture
+
+The three LSTM seeds have ICs
+of 1.6%, 1.6% and 2.5%, and the three Transformer seeds 1.1% to 1.8%
+([table](results/tables/neural_seed_ic.csv)). Averaging them gives 2.6% and
+2.1%, better than any single seed. A comparison between two architectures run
+with one seed each would mostly be measuring seed noise.
+
+#### LightGBM spends its splits on the market
+
+About 47% of the
+gain comes from three market-wide features (21-day market momentum, the
+day's market return and market volatility). Those are identical for every
+stock on a given day, so they help predict the level of returns but can't help
+rank stocks. This is probably why LightGBM has the best R² of the single models
+and one of the weakest ICs.
+
+![LightGBM importance](results/figures/lgbm_importance.png)
+
+#### The Transformer was not worth the compute
+
+It took about an hour on a
+2-core CPU, against 6 minutes for the LSTM and seconds for LightGBM and ridge,
+and came out below the LSTM on IC and in every backtest.
+
+## Limitations
+
+- The 18 stocks were picked in 2026. Equal-weight buy-and-hold
+  of them returned 25% a year over the test period (Sharpe 1.05), which nobody
+  could have known to buy in 2014. This is survivorship bias; the long-short
+  design reduces it but doesn't remove it.
+- With 18 stocks the top and bottom thirds are 6
+  names each, so the portfolio is concentrated and IC estimates are noisy. A
+  real cross-sectional study would use hundreds of stocks.
+- Almost everything here is tech, so the "cross-section" is
+  narrower than 18 names suggests.
+- The backtest assumes you can trade at the close
+  you used to compute the signal. In practice you'd trade the next open or use a
+  closing auction, and some of the short-horizon effect would be lost.
+- Returns ignore dividends, and the short side pays no borrowing cost.
+
+## Running it
 
 ```bash
-# System requirements
-Python 3.12+
-Docker 24.0+
-Docker Compose 2.20+
-CUDA 12.0+ (optional, for GPU acceleration)
-```
-
-### 1. Clone & Setup
-
-```bash
-git clone https://github.com/yourusername/quant-ai-platform.git
-cd quant-ai-platform
-
-# Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-# .venv\Scripts\activate  # Windows
-
-# Install dependencies
 pip install -r requirements.txt
+python scripts/download_data.py      # a few minutes, writes data/raw/*.csv
+python scripts/run_experiment.py     # all models; ~1 hour on CPU, mostly the Transformer
+python scripts/evaluate.py           # tables and figures in results/
+python -m pytest                     # 21 tests, synthetic data, no download needed
 ```
 
-### 2. Configure Environment
+`run_experiment.py --models ridge lgbm` runs a subset, and each fold is cached
+so an interrupted run picks up where it stopped. The universe, years and model
+settings are in `configs/default.yaml`.
 
-```bash
-cp configs/.env.example configs/.env
-# Edit configs/.env with your API keys:
-# ALPHA_VANTAGE_KEY, FRED_API_KEY, BINANCE_KEY, POLYGON_KEY
+The tests check the things that are easy to get wrong silently: that changing
+future prices doesn't change any past feature, that no training target falls
+inside the test year, that the Diebold-Mariano test and Newey-West errors
+behave on synthetic data, and that backtest costs equal turnover times the cost
+rate.
+
+## Layout
+
+```
+configs/default.yaml       universe, test years, model settings
+src/stockpred/
+    data.py                download and cleaning
+    features.py            features and target (no lookahead, tested)
+    splits.py              walk-forward folds with purging
+    models/                baselines, ridge, LightGBM, LSTM, Transformer
+    metrics.py             R² vs zero, IC, Newey-West, Diebold-Mariano
+    backtest.py            long-short portfolio, costs, bootstrap Sharpe
+scripts/                   download_data, run_experiment, evaluate
+tests/                     pytest suite
+results/tables, figures    everything quoted in this README
+docs/notes.md              design decisions and open questions
 ```
 
-### 3. Download Data
+## References
 
-```bash
-python scripts/download_data.py --symbols AAPL,MSFT,GOOGL,AMZN,TSLA --start 2015-01-01
-python scripts/download_macro_data.py
-python scripts/download_crypto_data.py
-```
+- Gu, S., Kelly, B. and Xiu, D. (2020). Empirical asset pricing via machine
+  learning. *Review of Financial Studies* 33(5), 2223-2273.
+- Campbell, J. Y. and Thompson, S. B. (2008). Predicting excess stock returns out
+  of sample: can anything beat the historical average? *Review of Financial
+  Studies* 21(4), 1509-1531.
+- Fischer, T. and Krauss, C. (2018). Deep learning with long short-term memory
+  networks for financial market predictions. *European Journal of Operational
+  Research* 270(2), 654-669.
+- Diebold, F. X. and Mariano, R. S. (1995). Comparing predictive accuracy.
+  *Journal of Business & Economic Statistics* 13(3), 253-263.
+- Newey, W. K. and West, K. D. (1987). A simple, positive semi-definite,
+  heteroskedasticity and autocorrelation consistent covariance matrix.
+  *Econometrica* 55(3), 703-708.
+- López de Prado, M. (2018). *Advances in Financial Machine Learning*. Wiley.
+  (Chapter 7 on purged cross-validation.)
 
-### 4. Run with Docker (Recommended)
-
-```bash
-docker-compose up -d
-# Dashboard: http://localhost:8501
-# API:       http://localhost:8000
-# MLflow:    http://localhost:5000
-# Grafana:   http://localhost:3000
-# Airflow:   http://localhost:8080
-```
-
-### 5. Run Locally
-
-```bash
-# Terminal 1: Start API
-uvicorn api.main:app --reload --port 8000
-
-# Terminal 2: Start Dashboard
-streamlit run dashboards/app.py
-
-# Terminal 3: Start MLflow
-mlflow server --host 0.0.0.0 --port 5000
-```
-
-### 6. Train Models
-
-```bash
-# Train all models
-python scripts/train_all_models.py --symbols AAPL --epochs 100
-
-# Train specific model
-python ml_models/forecasting/lstm_model.py --symbol AAPL
-
-# Train RL Agent
-python rl_agents/agents/ppo_agent.py --symbol AAPL --timesteps 1000000
-```
-
-### 7. Run Backtest
-
-```bash
-python backtesting/engine.py \
-  --strategy ensemble \
-  --symbol AAPL \
-  --start 2020-01-01 \
-  --end 2024-01-01 \
-  --capital 100000
-```
-
----
-
-## 📊 Model Performance
-
-| Model | RMSE | MAE | Directional Accuracy | Sharpe Ratio |
-|-------|------|-----|---------------------|--------------|
-| LSTM | 2.34 | 1.89 | 58.3% | 1.42 |
-| GRU | 2.41 | 1.94 | 57.8% | 1.38 |
-| Transformer | 2.18 | 1.76 | 60.1% | 1.61 |
-| TFT | **2.01** | **1.62** | **62.4%** | **1.78** |
-| XGBoost | 2.67 | 2.15 | 55.9% | 1.24 |
-| LightGBM | 2.58 | 2.08 | 56.7% | 1.29 |
-| **Ensemble** | **1.87** | **1.51** | **64.2%** | **1.93** |
-| RL PPO Agent | - | - | 61.3% | 1.72 |
-
-*Results on out-of-sample test set (2023-2024), AAPL daily returns*
-
----
-
-## 🗂️ Data Sources
-
-| Source | Type | URL | Free Tier |
-|--------|------|-----|-----------|
-| Yahoo Finance | OHLCV, Fundamentals | https://finance.yahoo.com | ✅ Unlimited |
-| Alpha Vantage | OHLCV, Indicators | https://www.alphavantage.co | ✅ 500 req/day |
-| FRED | Macroeconomic | https://fred.stlouisfed.org | ✅ Unlimited |
-| Polygon.io | Market Data | https://polygon.io | ✅ Free tier |
-| Twelve Data | Technical Data | https://twelvedata.com | ✅ 800 req/day |
-| Binance | Crypto OHLCV | https://api.binance.com | ✅ Unlimited |
-| SEC EDGAR | Filings | https://www.sec.gov/edgar | ✅ Unlimited |
-| Reddit (PRAW) | Sentiment | https://www.reddit.com/dev/api | ✅ Free |
-| NewsAPI | Financial News | https://newsapi.org | ✅ 100 req/day |
-
----
-
-## 🗺️ Roadmap
-
-See [ROADMAP.md](ROADMAP.md) for detailed milestones.
-
-- [x] Core ML Forecasting Engine
-- [x] RL Trading Agent
-- [x] Risk Management System
-- [x] Portfolio Optimizer
-- [x] Streamlit Dashboard
-- [x] FastAPI Backend
-- [x] Docker Deployment
-- [ ] Options Pricing (Black-Scholes, Heston Model)
-- [ ] Order Book Microstructure Analysis
-- [ ] Alternative Data (Satellite, Credit Card)
-- [ ] High-Frequency Trading Signals
-- [ ] Crypto DeFi Integration
-- [ ] GPT-4 Financial Advisor Integration
-
----
-
-## 📖 Documentation
-
-| Document | Description |
-|----------|-------------|
-| [Architecture](docs/architecture.md) | System design & components |
-| [API Reference](docs/api_reference.md) | REST API documentation |
-| [ML Models](docs/ml_models.md) | Model architectures & training |
-| [Trading Strategy](docs/trading_strategy.md) | Signal generation & execution |
-| [Deployment Guide](docs/deployment.md) | Docker, K8s, cloud deployment |
-| [User Manual](docs/user_manual.md) | Complete usage guide |
-| [Resources](docs/resources.md) | Learning resources & papers |
-
----
-
-## 🤝 Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-
-```bash
-# Development setup
-pip install -r requirements-dev.txt
-pre-commit install
-pytest tests/ --cov=. --cov-report=html
-```
-
----
-
-## ⚖️ License
-
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-## ⚠️ Disclaimer
-
-> This platform is for **educational and research purposes only**. It does not constitute financial advice. Past performance does not guarantee future results. Always consult a qualified financial advisor before making investment decisions. Trading involves substantial risk of loss.
-
----
-
-<div align="center">
-
-**Built with ❤️ by Quantitative Researchers**
-
-*"The stock market is a device for transferring money from the impatient to the patient."* — Warren Buffett
-
-⭐ **Star this repository** if it helped your research!
-
-</div>
+This is a research project, not investment advice.
