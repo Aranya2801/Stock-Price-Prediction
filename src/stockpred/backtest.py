@@ -30,6 +30,19 @@ def long_short_weights(pred: pd.Series, frac: float = 1 / 3, min_names: int = 6)
     return pred.groupby(level="date").apply(one).unstack("ticker").fillna(0.0)
 
 
+def smooth_forecast(pred: pd.Series, halflife: float) -> pd.Series:
+    """Exponentially weighted average of each stock's past forecasts.
+
+    Daily forecasts flip a lot from one day to the next, and most of the gross
+    edge goes to the broker. Smoothing trades a little signal for much less
+    turnover. Only past forecasts are used, so it is still causal.
+    """
+    if not halflife:
+        return pred
+    return pred.groupby(level="ticker", group_keys=False).apply(
+        lambda s: s.ewm(halflife=halflife).mean()).reindex(pred.index)
+
+
 def run_backtest(pred: pd.Series, y: pd.Series, cost_bp: float = 5.0) -> pd.DataFrame:
     """Daily P&L. Weights set at the close of t earn the return from t to t+1.
 

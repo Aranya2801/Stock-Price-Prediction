@@ -11,13 +11,14 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.dates as mdates  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from stockpred.backtest import performance, run_backtest  # noqa: E402
+from stockpred.backtest import performance, run_backtest, smooth_forecast  # noqa: E402
 from stockpred.data import load_universe  # noqa: E402
 from stockpred.metrics import daily_ic, diebold_mariano, summarize  # noqa: E402
 from stockpred.pipeline import prepare_panel  # noqa: E402
@@ -85,8 +86,23 @@ def backtest_tables(preds, costs):
     return pd.DataFrame(rows).set_index(["model", "cost_bp"]), pd.DataFrame(pnl)
 
 
-def calibration(df, n=10):
-    """Average realised return in each decile of the forecast, within each day."""
+def turnover_sensitivity(preds, models=("ridge", "lgbm", "lstm", "transformer", "ensemble"),
+                         halflives=(0, 2, 5, 10, 20), cost_bp=5.0):
+    rows = []
+    for name in models:
+        if name not in preds:
+            continue
+        df = preds[name]
+        for hl in halflives:
+            p = smooth_forecast(df["pred"], hl)
+            bt = run_backtest(p, df["y"], cost_bp=cost_bp)
+            ic = daily_ic(pd.DataFrame({"pred": p, "y": df["y"]})).mean()
+            rows.append({"model": name, "halflife": hl, "ic_mean": ic, **performance(bt)})
+    return pd.DataFrame(rows).set_index(["model", "halflife"])
+
+
+def calibration(df, n=5):
+    """Average realised return in each quintile of the forecast, within each day."""
     d = df.copy()
     d["bucket"] = d.groupby(level="date")["pred"].rank(pct=True).mul(n).apply(np.ceil).clip(1, n)
     return d.groupby("bucket")["y"].agg(["mean", "count"]).assign(mean_bp=lambda x: 1e4 * x["mean"])
@@ -126,6 +142,24 @@ def fig_cum_pnl(pnl, path):
     plt.close(fig)
 
 
+def fig_turnover(sens, path):
+    fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.0))
+    for name in sens.index.get_level_values("model").unique():
+        d = sens.loc[name]
+        axes[0].plot(d.index, d["turnover"], marker="o", ms=4, color=COLORS[name], label=name)
+        axes[1].plot(d.index, d["sharpe"], marker="o", ms=4, color=COLORS[name], label=name)
+    axes[0].set_ylabel("daily one-way turnover")
+    axes[1].set_ylabel("net Sharpe at 5 bp")
+    axes[1].axhline(0, color="#666666", lw=0.8)
+    for ax in axes:
+        ax.set_xlabel("forecast smoothing half-life, days")
+    axes[0].set_title("Smoothing the forecast cuts trading...", loc="left", fontsize=10)
+    axes[1].set_title("...and helps net returns, within the noise", loc="left", fontsize=10)
+    axes[0].legend(fontsize=8)
+    fig.savefig(path)
+    plt.close(fig)
+
+
 def fig_ic_by_year(ic, path):
     cols = [c for c in ["ridge", "lgbm", "lstm", "transformer", "ensemble"] if c in ic.columns]
     years = ic.index.to_numpy()
@@ -147,10 +181,10 @@ def fig_calibration(cal, name, path):
     fig, ax = plt.subplots(figsize=(4.8, 3.0))
     ax.bar(cal.index, cal["mean_bp"], color=COLORS.get(name, "#257de0"), width=0.7, linewidth=0)
     ax.axhline(0, color="#666666", lw=0.8)
-    ax.set_xlabel("forecast decile (within each day), 1 = most bearish")
+    ax.set_xlabel("forecast quintile (within each day), 1 = most bearish")
     ax.set_ylabel("mean next-day return, bp")
     ax.set_xticks(cal.index)
-    ax.set_title(f"{name}: realised return by forecast decile", loc="left", fontsize=10)
+    ax.set_title(f"{name}: realised return by forecast quintile", loc="left", fontsize=10)
     fig.savefig(path)
     plt.close(fig)
 
@@ -177,14 +211,15 @@ def fig_price_trap(cfg, path, ticker="AAPL", start="2024-06-01", end="2024-09-30
     ax.plot(c.index, c.shift(1), color=COLORS["ridge"], lw=1.4, ls="--", label="forecast = yesterday's close")
     ax.set_title(f"{ticker} price level: looks like a great fit", loc="left", fontsize=10)
     ax.legend(fontsize=8)
-    ax.tick_params(axis="x", rotation=30)
     ax = axes[1]
     ax.bar(r.index, r * 100, color="#333333", width=0.8, linewidth=0, label="actual return")
     ax.axhline(0, color=COLORS["ridge"], lw=1.4, ls="--", label="same forecast, as a return (0)")
     ax.set_title("Same forecast on returns: no information", loc="left", fontsize=10)
     ax.set_ylabel("daily log return, %")
-    ax.legend(fontsize=8)
-    ax.tick_params(axis="x", rotation=30)
+    ax.legend(fontsize=8, loc="upper right")
+    for ax in axes:
+        ax.xaxis.set_major_locator(mdates.MonthLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
     fig.savefig(path)
     plt.close(fig)
 
@@ -242,6 +277,10 @@ def main():
     json.dump({"always_up_hit_rate": ft.attrs["always_up_hit_rate"], "equal_weight_buy_hold": ew_perf},
               open(tables / "reference_numbers.json", "w"), indent=1)
 
+    sens = turnover_sensitivity(preds)
+    sens.to_csv(tables / "turnover_sensitivity_5bp.csv", float_format="%.4f")
+    print(sens[["ic_mean", "sharpe", "sharpe_lo", "sharpe_hi", "turnover"]].round(3).to_string())
+
     best = ft.drop(index=["zero"]).sort_values("ic_mean").index[-1]
     cal = calibration(preds[best])
     cal.to_csv(tables / f"calibration_{best}.csv", float_format="%.6f")
@@ -262,6 +301,7 @@ def main():
 
     fig_cum_pnl(pnl, figs / "cumulative_pnl.png")
     fig_ic_by_year(ic_year, figs / "ic_by_year.png")
+    fig_turnover(sens, figs / "turnover_sensitivity.png")
     fig_calibration(cal, best, figs / "calibration.png")
     fig_price_trap(cfg, figs / "price_level_trap.png")
     imp_path = tables / "lgbm_importance_by_year.csv"
